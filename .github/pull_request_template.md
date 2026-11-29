@@ -20,7 +20,13 @@
 - SP_BRANCH:
 <!-- CAS/SP source settings apply to Shibboleth login tests; blank values use RCOSDP/RDM-cas-overlay@develop and RCOSDP/RDM-Shibboleth-SP@main. -->
 - MFR_IMAGE: 
+- MFR_REPOSITORY:
+- MFR_BRANCH:
+- UNOSERVER_IMAGE:
+<!-- UNOSERVER_IMAGE: used with an MFR image that bundles its dependencies (Python 3.13 builds); built from the MFR sources when empty. How the MFR and WaterButler images carry their dependencies is detected from the images -->
 - WB_IMAGE:
+- WB_REPOSITORY:
+- WB_BRANCH:
 - BINDERHUB_IMAGE:
 <!-- BINDERHUB_IMAGE: BinderHub image for the BinderHub OAuth tests (default: gcr.io/nii-ap-ops/k8s-binderhub-binderhub:0.2.5-20261111) -->
 - BINDERHUB_JUPYTERHUB_IMAGE:

@@ -7,14 +7,10 @@ on:
     branches: [ main, develop ]
   workflow_dispatch:
     inputs:
-      rdm_repository:
-        description: 'RDM-osf.io repository (default: RCOSDP/RDM-osf.io)'
+      rdm_source:
+        description: 'RDM source as owner/repo@branch'
         required: false
-        default: 'RCOSDP/RDM-osf.io'
-      rdm_branch:
-        description: 'RDM-osf.io branch to test against'
-        required: false
-        default: 'develop'
+        default: ''
       merge_custom_rdm:
         description: 'Merge custom RDM branch into base branch before testing'
         required: false
@@ -47,16 +43,20 @@ on:
         description: 'Custom MFR image (default: niicloudoperation/rdm-modular-file-renderer:latest)'
         required: false
         default: ''
+      mfr_source:
+        description: 'MFR source as owner/repo@branch'
+        required: false
+        default: ''
+      unoserver_image:
+        description: 'unoserver image for an MFR image that bundles its dependencies (default: built from the MFR sources; ignored when mfr_source is given). How the MFR and WaterButler images carry their dependencies is detected from the images'
+        required: false
+        default: ''
       wb_image:
         description: 'Custom WaterButler image (default: niicloudoperation/rdm-waterbutler:latest)'
         required: false
         default: ''
-      wb_repository:
-        description: 'RDM-waterbutler repository (default: RCOSDP/RDM-waterbutler)'
-        required: false
-        default: ''
-      wb_branch:
-        description: 'RDM-waterbutler branch to build and test against'
+      wb_source:
+        description: 'WB source as owner/repo@branch'
         required: false
         default: ''
       tljh_version:
@@ -129,7 +129,16 @@ jobs:
   build-images:
     runs-on: ubuntu-latest
     outputs:
+      wb_image: ${{ steps.wb_params.outputs.image }}
       wb_custom: ${{ steps.wb_params.outputs.branch != '' }}
+      wb_layout: ${{ steps.wb_layout.outputs.layout }}
+      wb_libdir: ${{ steps.wb_layout.outputs.libdir }}
+      mfr_image: ${{ steps.mfr_params.outputs.image }}
+      mfr_custom: ${{ steps.mfr_params.outputs.branch != '' }}
+      mfr_layout: ${{ steps.mfr_layout.outputs.layout }}
+      mfr_libdir: ${{ steps.mfr_layout.outputs.libdir }}
+      unoserver_image: ${{ steps.mfr_params.outputs.unoserver_image }}
+      unoserver_custom: ${{ steps.unoserver_build.outcome == 'success' }}
       rdm_repository: ${{ steps.rdm_config.outputs.repository }}
       rdm_base_sha: ${{ steps.rdm_target.outputs.base_sha }}
       rdm_target_sha: ${{ steps.rdm_target.outputs.target_sha }}
@@ -151,8 +160,7 @@ jobs:
       id: rdm_config
       env:
         PR_BODY: ${{ github.event.pull_request.body }}
-        INPUT_REPO: ${{ inputs.rdm_repository }}
-        INPUT_BRANCH: ${{ inputs.rdm_branch }}
+        INPUT_SOURCE: ${{ inputs.rdm_source }}
         INPUT_MERGE: ${{ inputs.merge_custom_rdm }}
       run: |
         BASE_REPO="RCOSDP/RDM-osf.io"
@@ -200,9 +208,10 @@ jobs:
             esac
           fi
 
-          if [[ -n "$INPUT_REPO" || -n "$INPUT_BRANCH" ]]; then
-            CUSTOM_REPO="${INPUT_REPO:-$BASE_REPO}"
-            CUSTOM_BRANCH="${INPUT_BRANCH:-$BASE_BRANCH}"
+          if [[ -n "$INPUT_SOURCE" ]]; then
+            [[ "$INPUT_SOURCE" == ?*@?* ]] || exit 1
+            CUSTOM_REPO="${INPUT_SOURCE%%@*}"
+            CUSTOM_BRANCH="${INPUT_SOURCE#*@}"
           fi
         fi
 
@@ -292,16 +301,25 @@ jobs:
     - name: Parse WaterButler parameters
       id: wb_params
       env:
+        INPUT_SOURCE: ${{ inputs.wb_source }}
         PR_BODY: ${{ github.event.pull_request.body }}
       run: |
         if [[ "${{ github.event_name }}" == "pull_request" ]]; then
           printf '%s\n' "$PR_BODY" > /tmp/pr_body.txt
           echo "repository=$(grep -oP '^-\s*WB_REPOSITORY:\s*\K.*$' /tmp/pr_body.txt | head -1 | tr -d ' \r' || true)" >> $GITHUB_OUTPUT
           echo "branch=$(grep -oP '^-\s*WB_BRANCH:\s*\K.*$' /tmp/pr_body.txt | head -1 | tr -d ' \r' || true)" >> $GITHUB_OUTPUT
+          WB_IMAGE=$(grep -oP '^-\s*WB_IMAGE:\s*\K.*$' /tmp/pr_body.txt | head -1 | tr -d ' \r' || true)
         else
-          echo "repository=${{ github.event.inputs.wb_repository }}" >> $GITHUB_OUTPUT
-          echo "branch=${{ github.event.inputs.wb_branch }}" >> $GITHUB_OUTPUT
+          if [[ -n "$INPUT_SOURCE" ]]; then
+            [[ "$INPUT_SOURCE" == ?*@?* ]] || exit 1
+            echo "repository=${INPUT_SOURCE%%@*}" >> "$GITHUB_OUTPUT"
+            echo "branch=${INPUT_SOURCE#*@}" >> "$GITHUB_OUTPUT"
+          fi
+          WB_IMAGE="${{ github.event.inputs.wb_image }}"
         fi
+        # The image is resolved here once for both trigger types and passed on as a job
+        # output, so every E2E job wires the same image the same way
+        echo "image=${WB_IMAGE:-niicloudoperation/rdm-waterbutler:latest}" >> $GITHUB_OUTPUT
 
     - name: Build custom WaterButler image
       if: steps.wb_params.outputs.branch != ''
@@ -326,6 +344,118 @@ jobs:
         docker build -t rdm-waterbutler:custom .
         cd ..
         docker save -o prebuilt-images/rdm-waterbutler-custom.tar rdm-waterbutler:custom
+
+    - name: Detect WaterButler dependency layout
+      id: wb_layout
+      run: |
+        # The E2E jobs wire the image by two facts asked from the image itself, so the
+        # workflow stays valid when the published image moves to a new Python version:
+        #   - the directory that holds the interpreter's library and site-packages, which
+        #     is where the dependency volume is mounted
+        #   - whether the image ships pip: then its dependencies are installed at startup
+        #     with "invoke install" (legacy); otherwise it brings them installed (bundled)
+        if [ "${{ steps.wb_params.outputs.branch }}" != "" ]; then
+          IMAGE="rdm-waterbutler:custom"
+        else
+          IMAGE="${{ steps.wb_params.outputs.image }}"
+          docker pull "$IMAGE"
+        fi
+        PURELIB=$(docker run --rm --entrypoint python3 "$IMAGE" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
+        if [ -z "$PURELIB" ]; then
+          echo "Could not detect the library directory of $IMAGE" >&2
+          exit 1
+        fi
+        LIBDIR=$(dirname "$PURELIB")
+        if docker run --rm --entrypoint python3 "$IMAGE" -m pip --version >/dev/null 2>&1; then
+          LAYOUT=legacy
+        else
+          LAYOUT=bundled
+        fi
+        echo "Detected $LAYOUT dependency layout in $IMAGE (libraries in $LIBDIR)"
+        echo "layout=$LAYOUT" >> $GITHUB_OUTPUT
+        echo "libdir=$LIBDIR" >> $GITHUB_OUTPUT
+
+    - name: Parse MFR parameters
+      id: mfr_params
+      env:
+        INPUT_SOURCE: ${{ inputs.mfr_source }}
+        PR_BODY: ${{ github.event.pull_request.body }}
+      run: |
+        if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+          printf '%s\n' "$PR_BODY" > /tmp/pr_body.txt
+          echo "repository=$(grep -oP '^-\s*MFR_REPOSITORY:\s*\K.*$' /tmp/pr_body.txt | head -1 | tr -d ' \r' || true)" >> $GITHUB_OUTPUT
+          echo "branch=$(grep -oP '^-\s*MFR_BRANCH:\s*\K.*$' /tmp/pr_body.txt | head -1 | tr -d ' \r' || true)" >> $GITHUB_OUTPUT
+          echo "unoserver_image=$(grep -oP '^-\s*UNOSERVER_IMAGE:\s*\K.*$' /tmp/pr_body.txt | head -1 | tr -d ' \r' || true)" >> $GITHUB_OUTPUT
+          MFR_IMAGE=$(grep -oP '^-\s*MFR_IMAGE:\s*\K.*$' /tmp/pr_body.txt | head -1 | tr -d ' \r' || true)
+        else
+          if [[ -n "$INPUT_SOURCE" ]]; then
+            [[ "$INPUT_SOURCE" == ?*@?* ]] || exit 1
+            echo "repository=${INPUT_SOURCE%%@*}" >> "$GITHUB_OUTPUT"
+            echo "branch=${INPUT_SOURCE#*@}" >> "$GITHUB_OUTPUT"
+          fi
+          echo "unoserver_image=${{ github.event.inputs.unoserver_image }}" >> $GITHUB_OUTPUT
+          MFR_IMAGE="${{ github.event.inputs.mfr_image }}"
+        fi
+        echo "image=${MFR_IMAGE:-niicloudoperation/rdm-modular-file-renderer:latest}" >> $GITHUB_OUTPUT
+
+    - name: Build custom MFR images
+      if: steps.mfr_params.outputs.branch != ''
+      run: |
+        MFR_REPO="${{ steps.mfr_params.outputs.repository || 'RCOSDP/RDM-modular-file-renderer' }}"
+        MFR_BRANCH="${{ steps.mfr_params.outputs.branch }}"
+        MFR_BASE_BRANCH="develop"
+
+        echo "Building custom MFR images from ${MFR_REPO}@${MFR_BRANCH}"
+
+        # Clone base branch
+        git clone --depth=50 -b "$MFR_BASE_BRANCH" "https://github.com/${MFR_REPO}.git" RDM-modular-file-renderer
+        cd RDM-modular-file-renderer
+
+        # Merge custom branch
+        git fetch origin "$MFR_BRANCH"
+        git config user.name "github-actions[bot]"
+        git config user.email "RDM-e2e-test-nb@example.com"
+        git merge --no-ff FETCH_HEAD -m "Merge ${MFR_BRANCH} for E2E tests"
+
+        docker build -t rdm-mfr:custom .
+        cd ..
+        docker save -o prebuilt-images/rdm-mfr-custom.tar rdm-mfr:custom
+
+    - name: Detect MFR dependency layout
+      id: mfr_layout
+      run: |
+        if [ "${{ steps.mfr_params.outputs.branch }}" != "" ]; then
+          IMAGE="rdm-mfr:custom"
+        else
+          IMAGE="${{ steps.mfr_params.outputs.image }}"
+          docker pull "$IMAGE"
+        fi
+        PURELIB=$(docker run --rm --entrypoint python3 "$IMAGE" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
+        if [ -z "$PURELIB" ]; then
+          echo "Could not detect the library directory of $IMAGE" >&2
+          exit 1
+        fi
+        LIBDIR=$(dirname "$PURELIB")
+        if docker run --rm --entrypoint python3 "$IMAGE" -m pip --version >/dev/null 2>&1; then
+          LAYOUT=legacy
+        else
+          LAYOUT=bundled
+        fi
+        echo "Detected $LAYOUT dependency layout in $IMAGE (libraries in $LIBDIR)"
+        echo "layout=$LAYOUT" >> $GITHUB_OUTPUT
+        echo "libdir=$LIBDIR" >> $GITHUB_OUTPUT
+
+    - name: Build unoserver image for bundled MFR
+      id: unoserver_build
+      if: steps.mfr_layout.outputs.layout == 'bundled' && (steps.mfr_params.outputs.branch != '' || steps.mfr_params.outputs.unoserver_image == '')
+      run: |
+        MFR_REPO="${{ steps.mfr_params.outputs.repository || 'RCOSDP/RDM-modular-file-renderer' }}"
+
+        if [[ -z "${{ steps.mfr_params.outputs.branch }}" ]]; then
+          git clone --depth=1 -b develop "https://github.com/${MFR_REPO}.git" RDM-modular-file-renderer
+        fi
+        docker build -f RDM-modular-file-renderer/Dockerfile.unoserver -t rdm-unoserver:custom RDM-modular-file-renderer
+        docker save -o prebuilt-images/rdm-unoserver-custom.tar rdm-unoserver:custom
 
     - name: Parse CAS, SP and Wiki source parameters
       id: source_params
@@ -530,6 +660,7 @@ jobs:
             skip_admin: true
             skip_metadata: false
             skip_autofill: true
+            mfr_preview_enabled: true
             minio_enabled: false
             weko_enabled: false
             mibyo_db_enabled: false
@@ -1114,6 +1245,16 @@ jobs:
           echo "WB_IMAGE=rdm-waterbutler:custom" >> "$GITHUB_ENV"
         fi
 
+        if [ "${{ needs.build-images.outputs.mfr_custom }}" = "true" ]; then
+          docker load -i prebuilt-images/rdm-mfr-custom.tar
+          echo "MFR_IMAGE=rdm-mfr:custom" >> "$GITHUB_ENV"
+        fi
+
+        if [ "${{ needs.build-images.outputs.unoserver_custom }}" = "true" ]; then
+          docker load -i prebuilt-images/rdm-unoserver-custom.tar
+          echo "UNOSERVER_IMAGE=rdm-unoserver:custom" >> "$GITHUB_ENV"
+        fi
+
         if [ "${BINDERHUB_ENABLED}" = "true" ] && [ "${{ needs.build-images.outputs.binderhub_custom }}" = "true" ]; then
           docker load -i prebuilt-images/binderhub-custom.tar
           echo "BINDERHUB_CUSTOM_IMAGE=binderhub:custom" >> "$GITHUB_ENV"
@@ -1425,8 +1566,6 @@ jobs:
           printf '%s\n' "$PR_BODY" > /tmp/pr_body.txt
           EMBER_OVERRIDE=$(grep -oP '^-\s*EMBER_IMAGE:\s*\K.*$' /tmp/pr_body.txt | head -1 | tr -d ' ' || true)
           CAS_OVERRIDE=$(grep -oP '^-\s*CAS_IMAGE:\s*\K.*$' /tmp/pr_body.txt | head -1 | tr -d ' ' || true)
-          MFR_OVERRIDE=$(grep -oP '^-\s*MFR_IMAGE:\s*\K.*$' /tmp/pr_body.txt | head -1 | tr -d ' ' || true)
-          WB_OVERRIDE=$(grep -oP '^-\s*WB_IMAGE:\s*\K.*$' /tmp/pr_body.txt | head -1 | tr -d ' ' || true)
           EXCLUDE_NOTEBOOKS_OVERRIDE=$(grep -oP '^-\s*EXCLUDE_NOTEBOOKS:\s*\K.*$' /tmp/pr_body.txt | head -1 | tr -d '\r' || true)
 
           # Extract TLJH parameters from PR body
@@ -1448,22 +1587,19 @@ jobs:
 
           export EMBER_IMAGE="${EMBER_OVERRIDE:-niicloudoperation/rdm-ember-osf-web:latest}"
           export CAS_IMAGE="${CAS_OVERRIDE:-niicloudoperation/rdm-cas-overlay:latest}"
-          export MFR_IMAGE="${MFR_OVERRIDE:-niicloudoperation/rdm-modular-file-renderer:latest}"
-          if [[ -n "$WB_IMAGE" ]]; then
-            export WB_IMAGE
-          else
-            export WB_IMAGE="${WB_OVERRIDE:-niicloudoperation/rdm-waterbutler:latest}"
-          fi
         else
           export EMBER_IMAGE="${{ github.event.inputs.ember_image || 'niicloudoperation/rdm-ember-osf-web:latest' }}"
           export CAS_IMAGE="${{ github.event.inputs.cas_image || 'niicloudoperation/rdm-cas-overlay:latest' }}"
-          export MFR_IMAGE="${{ github.event.inputs.mfr_image || 'niicloudoperation/rdm-modular-file-renderer:latest' }}"
-          if [[ -n "$WB_IMAGE" ]]; then
-            export WB_IMAGE
-          else
-            export WB_IMAGE="${{ github.event.inputs.wb_image || 'niicloudoperation/rdm-waterbutler:latest' }}"
-          fi
         fi
+        # MFR and WaterButler were resolved by build-images, which also detected how each
+        # image carries its dependencies; images built there were already set when loaded
+        export MFR_IMAGE="${MFR_IMAGE:-${{ needs.build-images.outputs.mfr_image }}}"
+        export WB_IMAGE="${WB_IMAGE:-${{ needs.build-images.outputs.wb_image }}}"
+        export MFR_LAYOUT="${{ needs.build-images.outputs.mfr_layout }}"
+        export MFR_LIBDIR="${{ needs.build-images.outputs.mfr_libdir }}"
+        export WB_LAYOUT="${{ needs.build-images.outputs.wb_layout }}"
+        export WB_LIBDIR="${{ needs.build-images.outputs.wb_libdir }}"
+        export UNOSERVER_IMAGE="${UNOSERVER_IMAGE:-${{ needs.build-images.outputs.unoserver_image }}}"
 
         source ${{ github.workspace }}/e2e-tests/.github/scripts/setup_rdm.sh
         create_docker_override
@@ -1514,6 +1650,8 @@ jobs:
       run: |
         source ${{ github.workspace }}/e2e-tests/.github/scripts/setup_rdm.sh
         export INCLUDE_ADMIN=${{ matrix.test-group.include_admin }}
+        export MFR_LAYOUT="${{ needs.build-images.outputs.mfr_layout }}"
+        export MFR_PREVIEW_ENABLED=${{ matrix.test-group.mfr_preview_enabled == true }}
         start_rdm_services
 
     - name: Register OAuth scopes
@@ -1998,6 +2136,7 @@ jobs:
         skip_failed_test: true  # Continue on failure
         transition_timeout: ${{ matrix.test-group.mibyo_db_enabled && 120000 || 60000 }}
         skip_preview_check: true
+        mfr_preview_enabled: ${{ matrix.test-group.mfr_preview_enabled == true }}
         skip_130mb_upload: ${{ matrix.test-group.skip_130mb_upload || false }}
         skip_default_storage: ${{ matrix.test-group.skip_default_storage || false }}
         skip_metadata: ${{ matrix.test-group.skip_metadata }}
@@ -2016,7 +2155,7 @@ jobs:
         EOF
 
         if [ "${INSTITUTIONAL_ADMIN_AUTHORIZATION_ENABLED}" = "true" ]; then
-        cat >> base_ci.config.yaml <<'EOF' 
+        cat >> base_ci.config.yaml <<'EOF'
         user_guid: '${{ env.USER_GUID }}'
         user_name: 'testuser2@example.com'
         integrated_admin_user_name: 'testuser1@example.com'
