@@ -282,7 +282,7 @@ create_docker_override() {
     local wb_libname='' wb_voltag=''
     local wb_requirements_override=''
     local wb_volumes_override=''
-    local wb_volumes_declaration=''
+    local -a dependency_volumes=()
 
     case "$wb_layout" in
         legacy)
@@ -310,10 +310,7 @@ create_docker_override() {
             wb_volumes_override="    volumes:
       - wb_requirements_${wb_voltag}_vol:${wb_libdir}
       - wb_requirements_${wb_voltag}_local_bin_vol:/usr/local/bin"
-            wb_volumes_declaration="  wb_requirements_${wb_voltag}_vol:
-    external: false
-  wb_requirements_${wb_voltag}_local_bin_vol:
-    external: false"
+            dependency_volumes+=("wb_requirements_${wb_voltag}_vol" "wb_requirements_${wb_voltag}_local_bin_vol")
             ;;
         *)
             echo "Unsupported WaterButler dependency layout: $wb_layout" >&2
@@ -333,7 +330,6 @@ create_docker_override() {
     local mfr_requirements_override=''
     local mfr_volumes_override=''
     local mfr_depends_on_override=''
-    local mfr_volumes_declaration=''
     local mfr_env_additions=''
 
     case "$mfr_layout" in
@@ -369,10 +365,7 @@ create_docker_override() {
             mfr_depends_on_override='    depends_on:
       mfr_worker:
         condition: service_started'
-            mfr_volumes_declaration="  mfr_requirements_${mfr_voltag}_vol:
-    external: false
-  mfr_requirements_${mfr_voltag}_local_bin_vol:
-    external: false"
+            dependency_volumes+=("mfr_requirements_${mfr_voltag}_vol" "mfr_requirements_${mfr_voltag}_local_bin_vol")
             mfr_env_additions='
 # Celery worker and LibreOffice conversion server for office document rendering
 TASKS_CONFIG_BROKER_URL=amqp://guest:guest@rabbitmq:5672//
@@ -567,16 +560,19 @@ EOL
             "${script_dir}/../../../weko/nginx/keys/server.crt"
     fi
 
-    # Top-level volume declarations go last: the steps above append further services
-    # to the override file, and they must stay under "services:".
-    if [ -n "$wb_volumes_declaration" ] || [ -n "$mfr_volumes_declaration" ]; then
-        printf '\nvolumes:\n' >> docker-compose.override.yml
-        if [ -n "$wb_volumes_declaration" ]; then
-            printf '%s\n' "$wb_volumes_declaration" >> docker-compose.override.yml
-        fi
-        if [ -n "$mfr_volumes_declaration" ]; then
-            printf '%s\n' "$mfr_volumes_declaration" >> docker-compose.override.yml
-        fi
+    if ((${#dependency_volumes[@]})); then
+        python3 - "${dependency_volumes[@]}" <<'VOLUMES'
+from pathlib import Path
+import sys
+import yaml
+
+override = Path('docker-compose.override.yml')
+compose = yaml.safe_load(override.read_text())
+volumes = compose.setdefault('volumes', {})
+for name in sys.argv[1:]:
+    volumes[name] = {'external': False}
+override.write_text(yaml.safe_dump(compose, sort_keys=False))
+VOLUMES
     fi
 }
 
