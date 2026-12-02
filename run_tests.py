@@ -14,7 +14,9 @@ import traceback
 import subprocess
 import shutil
 from datetime import datetime
+from pathlib import Path
 import papermill as pm
+from scripts.video_engine import execute_notebook
 import nbformat
 
 
@@ -40,6 +42,7 @@ class TestRunner:
         self.skip_failed_test = True
         self.transition_timeout = 60000
         self.skip_preview_check = False
+        self.mfr_preview_enabled = False
         self.skip_130mb_upload = False
         self.skip_default_storage = False
         self.skip_metadata = False
@@ -47,6 +50,12 @@ class TestRunner:
         self.skip_login = False
         self.enable_1gb_file_upload = False
         self.skip_autofill = False
+        self.nextcloud_enabled = False
+        self.binderhub_enabled = False
+        self.binderhub_binderhub_url = None
+        self.binderhub_use_default_server = False
+        self.jupyterhub_username = None
+        self.jupyterhub_password = None
         self.jupyterhub_enabled = False
         self.tljh_url = None
         self.tljh_username = None
@@ -70,11 +79,13 @@ class TestRunner:
         # S3CompatSigV4 specific parameters
         self.s3compatsigv4_enabled = False
         self.s3compatsigv4_institutional_storage_enabled = False
+        self.s3_institutional_storage_enabled = False
         # Workflow specific parameters
         self.workflow_enabled = False
         self.gateway_base_url = None
         # Wiki specific parameters
         self.wiki_enabled = False
+        self.skip_wiki_collaboration = False
         # Institutional admin authorization test
         self.institutional_admin_authorization_enabled = False
         self.user_guid = None
@@ -221,10 +232,10 @@ class TestRunner:
             subprocess.run(['df', '-h'])
         
         try:
-            pm.execute_notebook(
+            execute_notebook(
                 base_notebook,
                 result_notebook,
-                parameters=params
+                parameters=params, skip_failed_test=self.skip_failed_test
             )
             print(f'  Status: SUCCESS')
         except pm.PapermillExecutionError:
@@ -270,6 +281,12 @@ class TestRunner:
     def run_storage_tests(self):
         """Run storage-related tests."""
         print('\n=== Storage Tests ===')
+        if self.mfr_preview_enabled:
+            self.result_notebooks.append(self.run_notebook(
+                'テスト手順-ストレージ共通-ファイルプレビュー.ipynb',
+                target_storage_name='NII Storage',
+                delete_project=True,
+            ))
         
         # Default storage test
         if not self.skip_default_storage:
@@ -325,9 +342,27 @@ class TestRunner:
                     s3compat_type_name_1=getattr(self, 's3compat_type_name_1', None) if storage_id == 's3compat' else None,
                     s3compat_type_name_2=getattr(self, 's3compat_type_name_2', None) if storage_id == 's3compat' else None,
                     skip_too_many_files_check=storage_info.get('skip_too_many_files_check', False),
+                    check_multipart_upload=storage_info.get('check_multipart_upload', False),
+                    s3_verification_ca_bundle=storage_info.get('s3_verification_ca_bundle'),
                 )
             )
             
+        if self.nextcloud_enabled:
+            self.result_notebooks.append(
+                self.run_notebook(
+                    'テスト手順-WebDAVストレージ-アカウント設定.ipynb',
+                    webdav_host=self.nextcloud_url,
+                    webdav_username=self.nextcloud_username,
+                    webdav_password=self.nextcloud_password,
+                    webdav_folder='e2e',
+                    rdm_project_name='TEST-NEXTCLOUD-{}'.format(
+                        datetime.now().strftime('%Y%m%d-%H%M%S')
+                    ),
+                    skip_130mb_upload=self.skip_130mb_upload,
+                    skip_preview_check=self.skip_preview_check,
+                )
+            )
+
         # OAuth storage tests (require manual setup, so skip in automated tests)
         print('\nSkipping OAuth storage tests (require manual setup)')
         
@@ -372,40 +407,45 @@ class TestRunner:
             )
         )
 
-    def run_s3compatsigv4_institutional_storage_tests(self):
-        """Run S3CompatSigV4 institutional storage tests."""
-        print('\n=== S3CompatSigV4 Institutional Storage Tests ===')
-        if not self.s3compatsigv4_institutional_storage_enabled:
-            print('Skipping S3CompatSigV4 institutional storage tests (s3compatsigv4_institutional_storage_enabled=false)')
+    def run_institutional_s3_tests(self):
+        if self.s3_institutional_storage_enabled:
+            params = {
+                'storage_provider': 's3',
+                's3_access_key': self.s3_access_key_1,
+                's3_secret_key': self.s3_secret_access_key_1,
+                's3_bucket': self.s3_test_bucket_name_1,
+                'expected_s3_region': self.s3_default_region_1,
+                'institutional_storage_name': 'Amazon S3 Storage',
+                'member_idp_username': self.idp_username_non_admin,
+                'member_idp_password': self.idp_password_non_admin,
+                'skip_130mb_upload': self.skip_130mb_upload,
+            }
+        elif self.s3compatsigv4_institutional_storage_enabled:
+            params = {
+                'storage_provider': 's3compatsigv4',
+                's3_endpoint_url': self.s3compatsigv4_inst_endpoint_url,
+                's3_access_key': self.s3compatsigv4_inst_access_key,
+                's3_secret_key': self.s3compatsigv4_inst_secret_key,
+                's3_bucket': self.s3compatsigv4_inst_bucket,
+            }
+        else:
             return
 
-        missing_params = [
-            name for name in [
-                's3compatsigv4_inst_endpoint_url',
-                's3compatsigv4_inst_access_key',
-                's3compatsigv4_inst_secret_key',
-                's3compatsigv4_inst_bucket',
-            ]
-            if not getattr(self, name, None)
-        ]
-        if missing_params:
-            print('Error: Missing S3CompatSigV4 institutional storage parameters: ' + ', '.join(missing_params))
-            sys.exit(1)
+        missing = [name for name, value in params.items() if value is None or value == '']
+        if missing:
+            raise ValueError('Missing institutional S3 test parameters: ' + ', '.join(missing))
 
         self.result_notebooks.append(
             self.run_notebook(
-                'テスト手順-管理者機能-S3CompatSigV4-機関ストレージ.ipynb',
+                '取りまとめ-機関ストレージ.ipynb',
                 admin_rdm_url=self.admin_rdm_url,
                 idp_name_1=self.idp_name_institutional_admin,
                 idp_username_1=self.idp_username_institutional_admin,
                 idp_password_1=self.idp_password_institutional_admin,
-                s3_endpoint_url=self.s3compatsigv4_inst_endpoint_url,
-                s3_access_key=self.s3compatsigv4_inst_access_key,
-                s3_secret_key=self.s3compatsigv4_inst_secret_key,
-                s3_bucket=self.s3compatsigv4_inst_bucket,
                 target_organization=getattr(self, 'admin_target_organization', None),
                 skip_failed_test=self.skip_failed_test,
                 exclude_notebooks=self.exclude_notebooks,
+                **params,
             )
         )
 
@@ -511,6 +551,23 @@ class TestRunner:
                 exclude_notebooks=self.exclude_notebooks,
             )
         )
+
+    def run_binderhub_tests(self):
+        """Run the same OAuth BinderHub notebooks used for interactive acceptance tests."""
+        if not self.binderhub_enabled:
+            return
+        if not all((self.binderhub_binderhub_url, self.jupyterhub_username, self.jupyterhub_password)):
+            raise ValueError('BinderHub URL, JupyterHub username and password are required')
+        self.result_notebooks.append(self.run_notebook(
+            '取りまとめ-BinderHub-BinderHubアドオン.ipynb',
+            binderhub_binderhub_url=self.binderhub_binderhub_url,
+            binderhub_use_default_server=self.binderhub_use_default_server,
+            binderhub_auth_mode='jupyterhub',
+            jupyterhub_username=self.jupyterhub_username,
+            jupyterhub_password=self.jupyterhub_password,
+            skip_failed_test=self.skip_failed_test,
+            exclude_notebooks=self.exclude_notebooks,
+        ))
 
     def run_weko_tests(self):
         """Run WEKO addon tests."""
@@ -658,6 +715,7 @@ class TestRunner:
         self.result_notebooks.append(
             self.run_notebook(
                 '取りまとめ-Wiki操作.ipynb',
+                skip_wiki_collaboration=self.skip_wiki_collaboration,
                 skip_failed_test=self.skip_failed_test,
                 exclude_notebooks=self.exclude_notebooks,
             )
@@ -799,6 +857,10 @@ class TestRunner:
                     'traceback': output.get('traceback', [])
                 })
         
+        video_warning = Path(notebook_path).with_suffix('') / 'report-video-error.txt'
+        if video_warning.exists():
+            all_errors.append({'notebook': notebook_path, 'cell': None, 'evalue': video_warning.read_text()})
+
         # Check notebooks/ subdirectory recursively
         base_path = os.path.splitext(notebook_path)[0]
         notebooks_dir = os.path.join(base_path, 'notebooks')
@@ -871,11 +933,12 @@ class TestRunner:
         self.run_login_tests()
         self.run_storage_tests()
         self.run_s3compatsigv4_tests()
-        self.run_s3compatsigv4_institutional_storage_tests()
+        self.run_institutional_s3_tests()
         self.run_metadata_tests()
         self.run_admin_tests()
         self.run_project_limit_tests()
         self.run_jupyterhub_tests()
+        self.run_binderhub_tests()
         self.run_weko_tests()
         self.run_mibyo_db_tests()
         self.run_workflow_tests()
@@ -917,10 +980,14 @@ class TestRunner:
                     # Show relative path from result directory
                     rel_path = os.path.relpath(notebook_path, os.path.dirname(self.result_dir))
                     error_msg += f"\n{rel_path}:\n"
-                    for error in errors[:3]:  # Show first 3 errors per notebook
+                    step_errors = [error for error in errors if error['cell'] is not None]
+                    for error in step_errors[:3]:
                         error_msg += f"  - Cell {error['cell']}: {error['ename']}: {error['evalue']}\n"
-                    if len(errors) > 3:
-                        error_msg += f"  ... and {len(errors) - 3} more error(s)\n"
+                    if len(step_errors) > 3:
+                        error_msg += f"  ... and {len(step_errors) - 3} more error(s)\n"
+                    for error in errors:
+                        if error['cell'] is None:
+                            error_msg += f"  - {error['evalue']}\n"
                 
                 print(error_msg, file=sys.stderr)
                 raise RuntimeError(f"{len(notebooks_with_errors)} notebook(s) failed")
