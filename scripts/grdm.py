@@ -781,6 +781,50 @@ async def reopen_collab_edit_on_receiver(page, peer_page, transition_timeout=600
     await expect_live_editing(page, transition_timeout=transition_timeout)
 
 
+async def _meditor_text_without_cursors(page):
+    return await page.evaluate(
+        """() => {
+          const editor = document.querySelector('#mEditor .ProseMirror');
+          if (!editor) return '';
+          const body = editor.cloneNode(true);
+          body.querySelectorAll('.ProseMirror-yjs-cursor').forEach(function (c) { c.remove(); });
+          return body.textContent || '';
+        }"""
+    )
+
+
+async def expect_meditor_contains(page, text, transition_timeout=60000):
+    """#mEditor が text を含むことを、yjs cursor 名を除いて確認する。"""
+    import time
+
+    deadline = time.monotonic() + transition_timeout / 1000
+    last_text = ''
+    while time.monotonic() < deadline:
+        last_text = await _meditor_text_without_cursors(page)
+        if text in last_text:
+            return
+        await wait_awareness_settle(page, ms=200)
+    raise AssertionError(
+        f'meditor text not found: expected to contain {text!r}, actual={last_text!r}'
+    )
+
+
+async def expect_meditor_not_contains(page, text, transition_timeout=60000):
+    """#mEditor が text を含まないことを、yjs cursor 名を除いて確認する。"""
+    import time
+
+    deadline = time.monotonic() + transition_timeout / 1000
+    last_text = ''
+    while time.monotonic() < deadline:
+        last_text = await _meditor_text_without_cursors(page)
+        if text not in last_text:
+            return
+        await wait_awareness_settle(page, ms=200)
+    raise AssertionError(
+        f'meditor unexpectedly contains {text!r}, actual={last_text!r}'
+    )
+
+
 async def wait_for_collab_meditor_text(
     page,
     text,
@@ -790,8 +834,9 @@ async def wait_for_collab_meditor_text(
     stable_checks=1,
     nudge_peer_ms=1000,
 ):
-    """共同編集で page の #mEditor に text が載るまでポーリングする。
+    """共同編集で page の ProseMirror に text が載るまでポーリングする。
 
+    yjs cursor を除いた textContent で判定する（WikiEditing 同型）。
     受信側 page を前面固定し、peer_page があれば定期的に短く前面化して Yjs 更新を促す。
     """
     import time
@@ -799,27 +844,26 @@ async def wait_for_collab_meditor_text(
     await page.bring_to_front()
     if peer_page is not None:
         await nudge_collab_pages(peer_page, page, settle_ms=settle_ms)
-    content = page.locator('#mEditor')
     deadline = time.monotonic() + transition_timeout / 1000
-    last_error = None
     consecutive = 0
     last_nudge = time.monotonic()
+    last_text = ''
     while time.monotonic() < deadline:
         if peer_page is not None and time.monotonic() - last_nudge >= nudge_peer_ms / 1000:
             await nudge_collab_pages(peer_page, page, settle_ms=settle_ms)
             last_nudge = time.monotonic()
         else:
             await wait_awareness_settle(page, ms=settle_ms)
-        try:
-            await expect(content).to_contain_text(text, timeout=1000)
+        last_text = await _meditor_text_without_cursors(page)
+        if text in last_text:
             consecutive += 1
             if consecutive >= stable_checks:
                 return
-        except AssertionError as error:
-            last_error = error
+        else:
             consecutive = 0
-    assert last_error is not None
-    raise last_error
+    raise AssertionError(
+        f'collab meditor text not found: expected to contain {text!r}, actual={last_text!r}'
+    )
 
 
 async def open_collaborative_peer(page_a, transition_timeout=60000):
@@ -911,10 +955,19 @@ async def append_wiki_text(page, text, transition_timeout=60000, type_delay=50):
 
 
 async def append_wiki_text_live(page, text, transition_timeout=60000):
-    """共同編集ライブ追記向け。keyboard.type で追記し Yjs 送信の余裕を取る。"""
+    """共同編集ライブ追記向け。
+
+    keyboard.type は DOM 上は見えるが Yjs に乗らないことがあるため、
+    WikiEditing 同型の fill で「現在本文 + 追記」を書き込む。
+    """
     await expect_live_editing(page, transition_timeout=transition_timeout)
     await wait_awareness_settle(page, ms=500)
-    await append_wiki_text(page, text, transition_timeout=transition_timeout, type_delay=100)
+    await page.bring_to_front()
+    editor_locator = page.locator('#mEditor .ProseMirror[contenteditable="true"]')
+    current = (await _meditor_text_without_cursors(page)).rstrip()
+    new_value = f'{current}\n{text}' if current else text
+    await editor_locator.fill(new_value)
+    await expect_meditor_contains(page, text, transition_timeout=transition_timeout)
     await wait_awareness_settle(page, ms=3000)
     await expect_live_editing(page, transition_timeout=transition_timeout)
 
