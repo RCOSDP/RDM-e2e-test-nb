@@ -1,7 +1,7 @@
 import os
 from django.utils import timezone
 from framework.auth import Auth
-from osf.models import OSFUser, Node, Institution, CollectionProvider, Collection, RegistrationProvider, RegistrationSchema, PreprintProvider, Preprint
+from osf.models import OSFUser, UserExtendedData, Node, Institution, CollectionProvider, Collection, RegistrationProvider, RegistrationSchema, PreprintProvider, Preprint
 from osf.models.registrations import DraftRegistration
 from website import settings
 
@@ -95,6 +95,46 @@ test_users = [
         'is_superuser': True,
         'skip_project': True,
     },
+    {
+        'username': 'testuser8@example.com', # Create user for test user profile
+        'fullname': 'name_ierae07',
+        'given_name': 'ierae07',
+        'family_name': 'GakuNin',
+        'given_name_ja': 'ierae07',
+        'family_name_ja': '学認',
+        'password': 'testpass888',
+        'skip_project': True,
+        'jobs': [{
+            'institution': 'テスト所属（英語）',
+            'department': None,
+            'institution_ja': 'テスト所属',
+            'department_ja': None,
+            'title': None,
+            'startMonth': None,
+            'startYear': None,
+            'endMonth': None,
+            'endYear': None,
+            'ongoing': None,
+        }],
+        'schools': [{
+            'institution': 'テスト所属',
+            'department': 'テスト部局',
+            'institution_ja': None,
+            'department_ja': None,
+            'degree': None,
+            'startMonth': None,
+            'startYear': None,
+            'endMonth': None,
+            'endYear': None,
+            'ongoing': None,
+        }],
+        'idp_attr': {
+            'organization_name': 'テスト ひらがな 大学',
+            'organization_name_ja': 'テスト ひらがな 大学',
+            'organizational_unit': 'テスト ひらがな 学部',
+            'organizational_unit_ja': 'テスト ひらがな 学部',
+        },
+    },
 ]
 
 if SHIBBOLETH_ENABLED:
@@ -169,21 +209,28 @@ for user_data in test_users:
         user.is_registered = True
         user.date_confirmed = timezone.now()
         user.have_email = True
-        # Set jobs for profile completion (required for is_full_account_required_info)
+
+        # Set jobs and schools for profile completion (required for is_full_account_required_info)
         # Structure must match unserialize_job in website/profile/views.py
-        user_institution = user_data.get('institution', INSTITUTION_NAME)
-        user.jobs = [{
-            'institution': user_institution,
-            'department': None,
-            'institution_ja': user_institution,
-            'department_ja': None,
-            'title': None,
-            'startMonth': None,
-            'startYear': None,
-            'endMonth': None,
-            'endYear': None,
-            'ongoing': None,
-        }]
+        if 'jobs' in user_data:
+            user.jobs = user_data['jobs']
+        else:
+            user_institution = user_data.get('institution', INSTITUTION_NAME)
+            user.jobs = [{
+                'institution': user_institution,
+                'department': None,
+                'institution_ja': user_institution,
+                'department_ja': None,
+                'title': None,
+                'startMonth': None,
+                'startYear': None,
+                'endMonth': None,
+                'endYear': None,
+                'ongoing': None,
+            }]
+        if 'schools' in user_data:
+            user.schools = user_data['schools']
+
         # Set superuser if specified
         if user_data.get('is_superuser', False):
             user.is_superuser = True
@@ -196,6 +243,12 @@ for user_data in test_users:
         # Create email for the user
         user.emails.create(address=username)
         print(f"Created test user: {username}")
+
+        # Set IdP attributes if specified (used by "IdPプロフィールから読込み" button on profile edit)
+        if 'idp_attr' in user_data:
+            ext, _ = UserExtendedData.objects.get_or_create(user=user)
+            ext.set_idp_attr(user_data['idp_attr'])
+            print(f"Set IdP attributes for {username}")
         
         # Federated login checks for an existing user key before allowing access.
         if WIKI_ENABLED or SHIBBOLETH_ENABLED:
@@ -219,6 +272,26 @@ for user_data in test_users:
             print(f"PROJECT_NAME_{username}: {project.title}")
     else:
         print(f"Test user already exists: {username}")
+        user = OSFUser.objects.get(username=username)
+
+        # Update jobs if specified
+        if 'jobs' in user_data:
+            user.jobs = user_data['jobs']
+            print(f"Updated jobs for {username}")
+
+        # Update schools if specified
+        if 'schools' in user_data:
+            user.schools = user_data['schools']
+            print(f"Updated schools for {username}")
+
+        if 'jobs' in user_data or 'schools' in user_data:
+            user.save()
+
+        # Update IdP attributes if specified
+        if 'idp_attr' in user_data:
+            ext, _ = UserExtendedData.objects.get_or_create(user=user)
+            ext.set_idp_attr(user_data['idp_attr'])
+            print(f"Updated IdP attributes for {username}")
 
         # Create user key (only needed when Wiki is enabled)
         if WIKI_ENABLED:
@@ -229,7 +302,6 @@ for user_data in test_users:
             print(f"Skipping project creation for {username} (skip_project=True)")
         else:
             # Ensure existing user has at least one project
-            user = OSFUser.objects.get(username=username)
             if not user.nodes.filter(category='project').exists():
                 project = Node(
                     title=f"Test Project for {user.fullname}",

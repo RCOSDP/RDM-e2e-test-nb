@@ -1132,6 +1132,25 @@ jobs:
             jupyterhub_enabled: false
             binderhub_enabled: true
             flowable_enabled: false
+          - name: user-profile
+            display_name: "User Tests (Profile)"
+            include_admin: false
+            skip_admin: true
+            skip_metadata: true
+            skip_default_storage: true
+            skip_login: true
+            skip_130mb_upload: true
+            mfr_preview_enabled: false
+            minio_enabled: false
+            weko_enabled: false
+            mibyo_db_enabled: false
+            jupyterhub_enabled: false
+            flowable_enabled: false
+            wiki_enabled: false
+            institutional_admin_authorization_enabled: false
+            member_display_enabled: false
+            mapcore_group_enabled: false
+            profile_enabled: true
     name: E2E ${{ matrix.test-group.display_name }}
     env:
       NEXTCLOUD_ENABLED: ${{ matrix.test-group.nextcloud_enabled == true && 'true' || 'false' }}
@@ -2163,6 +2182,11 @@ jobs:
         group_search: 'Group'
         group_note_text: '※本機能はムーンショット目標2'
 
+        # Dedicated user for profile tests
+        profile_idp_name_1: 'FakeCAS'
+        profile_idp_username_1: 'testuser8@example.com'
+        profile_idp_password_1: 'testpass888'
+
         # Test project URLs (using created project IDs and names)
         rdm_project_url_1: 'http://192.168.168.167:5000/${{ env.PROJECT_ID_1 }}/'
         rdm_project_name_1: '${{ env.PROJECT_NAME_1 }}'
@@ -2188,6 +2212,7 @@ jobs:
         institutional_admin_authorization_enabled: ${{ matrix.test-group.institutional_admin_authorization_enabled == true }}
         storages_oauth: []
         mapcore_group_enabled: ${{ matrix.test-group.mapcore_group_enabled == true }}
+        profile_enabled: ${{ matrix.test-group.profile_enabled == true }}
         EOF
 
         if [ "${INSTITUTIONAL_ADMIN_AUTHORIZATION_ENABLED}" = "true" ]; then
