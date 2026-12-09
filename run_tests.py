@@ -292,6 +292,7 @@ class TestRunner:
         
         # Default storage test
         if not self.skip_default_storage:
+            self.result_notebooks.append(self.run_notebook('テスト手順-ディスカッション.ipynb'))
             self.result_notebooks.append(
                 self.run_notebook(
                     '取りまとめ-NIIストレージ.ipynb',

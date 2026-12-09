@@ -1161,3 +1161,37 @@ async def move_file_to_storage(page, provider, filename_move):
     await page.reload()
     
     await expect(get_select_file_title_locator(page, filename_move)).to_be_visible(timeout=transition_timeout * 5)
+
+
+async def get_icon_appearance(icon, font, glyph):
+    return await icon.evaluate("""async (icon, [font, glyph]) => {
+        const rect = icon.getBoundingClientRect();
+        const style = getComputedStyle(icon, '::before');
+        const faces = await document.fonts.load('16px ' + font, glyph);
+        return {
+            left: rect.left / innerWidth,
+            top: rect.top / innerHeight,
+            content: style.content,
+            family: style.fontFamily,
+            font_statuses: faces.map(face => face.status),
+        };
+    }""", [font, glyph])
+
+
+def get_comment_thread_locator(page, text):
+    return page.locator('#comments_window .comment-container').filter(
+        has=page.get_by_text(text, exact=True)
+    )
+
+
+async def post_comment(page, text):
+    form = page.locator('#comments_window form.form')
+    await form.locator('.comment-box').fill(text)
+    await form.locator('.btn-success').click()
+
+
+async def post_comment_reply(parent, text):
+    await parent.locator('.fa-reply').click()
+    replies = parent.locator(':scope > .comment-list')
+    await replies.locator('.comment-box').fill(text)
+    await replies.locator('.btn-success').click()
