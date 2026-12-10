@@ -7,6 +7,8 @@ import re
 import time
 import traceback
 from dataclasses import dataclass, field
+from urllib.parse import urljoin
+
 from playwright.async_api import expect
 
 
@@ -547,6 +549,53 @@ async def verify_property_folder_info(
 
     time.sleep(1)
 
+async def goto_wiki_by_name(page, wikiname, transition_timeout=60000):
+    """サイドバーの Wiki リンク href（相対 URL 可）から遷移する。"""
+    wiki_link = page.locator(f'//*[contains(@class, "title-text")]//a[text()="{wikiname}"]')
+    href = await wiki_link.first.get_attribute('href')
+    assert href, f'Wiki "{wikiname}" のリンクが見つかりません'
+    url = urljoin(page.url, href)
+    try:
+        await page.goto(url, timeout=transition_timeout, wait_until='domcontentloaded')
+    except Exception as e:
+        # 編集モード中の遷移などで goto が中断されても、目的の Wiki に着いていれば続行する
+        if 'ERR_ABORTED' not in str(e):
+            raise
+    await expect(page.locator('#pageName')).to_have_text(wikiname, timeout=transition_timeout)
+
+
+async def leave_edit_wiki_if_open(page, transition_timeout=60000):
+    """編集モードなら閲覧へ戻す。未保存確認が出た場合は破棄する。"""
+    modal = page.locator('#closeConfirmModal')
+    if not await page.locator('#mMenuBar').is_visible():
+        return
+    if await modal.is_visible():
+        await page.locator('#closeConfirmModal button.btn-danger').click()
+        await expect(modal).not_to_be_visible(timeout=transition_timeout)
+        await expect(page.locator('#editWysiwyg')).to_be_visible(timeout=transition_timeout)
+        return
+    await page.locator('#revert-button').click()
+    try:
+        await expect(modal).to_be_visible(timeout=3000)
+        await page.locator('#closeConfirmModal button.btn-danger').click()
+        await expect(modal).not_to_be_visible(timeout=transition_timeout)
+    except AssertionError:
+        pass
+    await expect(page.locator('#editWysiwyg')).to_be_visible(timeout=transition_timeout)
+
+
+async def select_wiki_view_version(page, value, transition_timeout=60000, settle_ms=1000):
+    """Wiki 版セレクト (#viewVersionSelect) を切り替える。
+
+    value 例: 'preview'（編集中プレビュー）, 'current'（保存済み現在版）
+    """
+    select = page.locator('#viewVersionSelect')
+    await expect(select).to_be_visible(timeout=transition_timeout)
+    await select.select_option(value)
+    await expect(select).to_have_value(value, timeout=transition_timeout)
+    await page.wait_for_timeout(settle_ms)
+
+
 async def go_to_profile(page, transition_timeout=30000):
     """プロフィールページに移動し、ストレージ使用率を返す"""
     ember_profile_dropdown = page.locator('//a[@data-test-auth-dropdown-toggle]')
@@ -738,6 +787,234 @@ async def open_edit_wiki(page, transition_timeout=60000):
     # Wiki installs the collaboration undo history after its connection callback.
     await page.wait_for_timeout(500)
 
+
+async def open_edit_wiki_collab(page, transition_timeout=60000):
+    """2タブ共同編集向け。タブ前面化と Milkdown 共同編集テンプレート待ちを含む。"""
+    await page.bring_to_front()
+    await open_edit_wiki(page, transition_timeout=transition_timeout)
+    await page.wait_for_timeout(500)
+
+
+async def open_edit_wiki_after_close(page, transition_timeout=60000, settle_ms=2000, force_collab_rejoin=False):
+    """Close 後プレビューから「編集」を押す。
+
+    force_collab_rejoin=True のとき milkdown を外し connectCollab 再実行 path を通す。
+    """
+    if force_collab_rejoin:
+        await prepare_collab_rejoin_after_close(page)
+    await page.bring_to_front()
+    edit_button = page.locator('#editWysiwyg')
+    await expect(edit_button).to_be_visible(timeout=transition_timeout)
+    await wait_awareness_settle(page, ms=settle_ms)
+    await edit_button.scroll_into_view_if_needed()
+    await edit_button.click()
+    await expect(page.locator('#editWysiwyg')).not_to_be_visible(timeout=transition_timeout)
+    await expect(page.locator('#mMenuBar')).to_be_visible(timeout=transition_timeout)
+    await expect(page.locator('#mEditor .ProseMirror[contenteditable="true"]')).to_be_visible(
+        timeout=transition_timeout
+    )
+    if force_collab_rejoin:
+        await expect_live_editing(page, transition_timeout=transition_timeout)
+        await wait_awareness_settle(page, ms=3000)
+    else:
+        await wait_awareness_settle(page, ms=1500)
+
+
+async def expect_live_editing(page, transition_timeout=60000):
+    collab = page.locator('#collaborativeStatus')
+    await expect(collab).to_be_visible(timeout=transition_timeout)
+    await expect(collab).to_contain_text('Live editing mode', timeout=transition_timeout)
+
+
+async def _open_collaborative_edit_on_page(page, transition_timeout=60000):
+    consent = page.locator('//button[text() = "同意する"]')
+    if await consent.count():
+        await consent.click()
+    await open_edit_wiki_collab(page, transition_timeout=transition_timeout)
+
+
+async def get_wiki_user_fullname(page):
+    fullname = await page.evaluate(
+        "() => (window.contextVars.currentUser || {}).fullname || ''"
+    )
+    assert fullname, 'window.contextVars.currentUser.fullname が取得できません'
+    return fullname
+
+
+def remote_collaborator_name_locator(page, name):
+    return page.locator('#mEditor .ProseMirror-yjs-cursor div').filter(has_text=name)
+
+
+async def expect_remote_collaborator_name(page, name, visible=True, transition_timeout=60000):
+    locator = remote_collaborator_name_locator(page, name)
+    if visible:
+        await expect(locator.first).to_be_visible(timeout=transition_timeout)
+    else:
+        await expect(locator).to_have_count(0, timeout=transition_timeout)
+
+
+async def wait_awareness_settle(page, ms=500):
+    await page.wait_for_timeout(ms)
+
+
+async def nudge_collab_pages(sender, receiver, settle_ms=500):
+    """送信側→受信側の順にタブを前面化し、headless 2 タブ共同編集の Yjs 更新を促す。"""
+    await sender.bring_to_front()
+    await wait_awareness_settle(sender, ms=settle_ms)
+    await receiver.bring_to_front()
+    await wait_awareness_settle(receiver, ms=settle_ms)
+
+
+async def get_meditor_milkdown_count(page):
+    return await page.evaluate(
+        "() => document.getElementById('mEditor').querySelectorAll('div.milkdown').length"
+    )
+
+
+async def prepare_collab_rejoin_after_close(page):
+    """A Close 後の再 Edit で milkdown を外し、connectCollab 再実行 path を通す。"""
+    if await get_meditor_milkdown_count(page) == 0:
+        return
+    await page.evaluate(
+        "() => document.getElementById('mEditor').querySelectorAll('div.milkdown').forEach(function (div) { div.remove(); })"
+    )
+    await wait_awareness_settle(page, ms=500)
+
+
+async def flush_collab_yjs(sender, receiver, rounds=8, settle_ms=500):
+    """B 追記後、Close 中タブ A の Y.Doc へ更新が届くまで B→A を繰り返し前面化する。"""
+    for _ in range(rounds):
+        await nudge_collab_pages(sender, receiver, settle_ms=settle_ms)
+
+
+async def reopen_collab_edit_on_receiver(page, peer_page, transition_timeout=60000, settle_ms=2000):
+    """Close 中の page(A) を peer(B) の live Yjs へ再接続して再 Edit する。"""
+    await flush_collab_yjs(peer_page, page, rounds=4, settle_ms=500)
+    await open_edit_wiki_after_close(
+        page,
+        transition_timeout=transition_timeout,
+        settle_ms=settle_ms,
+        force_collab_rejoin=True,
+    )
+    await expect_live_editing(page, transition_timeout=transition_timeout)
+
+
+async def _meditor_text_without_cursors(page):
+    return await page.evaluate(
+        """() => {
+          const editor = document.querySelector('#mEditor .ProseMirror');
+          if (!editor) return '';
+          const body = editor.cloneNode(true);
+          body.querySelectorAll('.ProseMirror-yjs-cursor').forEach(function (c) { c.remove(); });
+          return body.textContent || '';
+        }"""
+    )
+
+
+async def expect_meditor_contains(page, text, transition_timeout=60000):
+    """#mEditor が text を含むことを、yjs cursor 名を除いて確認する。"""
+    import time
+
+    deadline = time.monotonic() + transition_timeout / 1000
+    last_text = ''
+    while time.monotonic() < deadline:
+        last_text = await _meditor_text_without_cursors(page)
+        if text in last_text:
+            return
+        await wait_awareness_settle(page, ms=200)
+    raise AssertionError(
+        f'meditor text not found: expected to contain {text!r}, actual={last_text!r}'
+    )
+
+
+async def expect_meditor_not_contains(page, text, transition_timeout=60000):
+    """#mEditor が text を含まないことを、yjs cursor 名を除いて確認する。"""
+    import time
+
+    deadline = time.monotonic() + transition_timeout / 1000
+    last_text = ''
+    while time.monotonic() < deadline:
+        last_text = await _meditor_text_without_cursors(page)
+        if text not in last_text:
+            return
+        await wait_awareness_settle(page, ms=200)
+    raise AssertionError(
+        f'meditor unexpectedly contains {text!r}, actual={last_text!r}'
+    )
+
+
+async def wait_for_collab_meditor_text(
+    page,
+    text,
+    peer_page=None,
+    transition_timeout=60000,
+    settle_ms=500,
+    stable_checks=1,
+    nudge_peer_ms=1000,
+):
+    """共同編集で page の ProseMirror に text が載るまでポーリングする。
+
+    yjs cursor を除いた textContent で判定する（WikiEditing 同型）。
+    受信側 page を前面固定し、peer_page があれば定期的に短く前面化して Yjs 更新を促す。
+    """
+    import time
+
+    await page.bring_to_front()
+    if peer_page is not None:
+        await nudge_collab_pages(peer_page, page, settle_ms=settle_ms)
+    deadline = time.monotonic() + transition_timeout / 1000
+    consecutive = 0
+    last_nudge = time.monotonic()
+    last_text = ''
+    while time.monotonic() < deadline:
+        if peer_page is not None and time.monotonic() - last_nudge >= nudge_peer_ms / 1000:
+            await nudge_collab_pages(peer_page, page, settle_ms=settle_ms)
+            last_nudge = time.monotonic()
+        else:
+            await wait_awareness_settle(page, ms=settle_ms)
+        last_text = await _meditor_text_without_cursors(page)
+        if text in last_text:
+            consecutive += 1
+            if consecutive >= stable_checks:
+                return
+        else:
+            consecutive = 0
+    raise AssertionError(
+        f'collab meditor text not found: expected to contain {text!r}, actual={last_text!r}'
+    )
+
+
+async def open_collaborative_peer(page_a, transition_timeout=60000):
+    """同一ブラウザコンテキストで第2タブを開き、page_a と同じ Wiki の共同編集に参加する。"""
+    await expect_live_editing(page_a, transition_timeout=transition_timeout)
+    page_b = await page_a.context.new_page()
+    await page_b.goto(page_a.url, timeout=transition_timeout, wait_until='domcontentloaded')
+    await _open_collaborative_edit_on_page(page_b, transition_timeout=transition_timeout)
+    await expect_live_editing(page_b, transition_timeout=transition_timeout)
+    return page_b
+
+
+async def open_fresh_collaborative_peer(live_peer_page, transition_timeout=60000):
+    """編集中 peer と同じ Wiki を新タブで共同編集参加する（live Y.Doc に参加）。"""
+    await expect_live_editing(live_peer_page, transition_timeout=transition_timeout)
+    new_page = await live_peer_page.context.new_page()
+    await new_page.goto(live_peer_page.url, timeout=transition_timeout, wait_until='domcontentloaded')
+    await _open_collaborative_edit_on_page(new_page, transition_timeout=transition_timeout)
+    await expect_live_editing(new_page, transition_timeout=transition_timeout)
+    await wait_awareness_settle(new_page, ms=2000)
+    return new_page
+
+
+async def handoff_to_fresh_collab_peer(live_peer_page, required_text=None, transition_timeout=60000):
+    """live Y.Doc 参加用の新タブへ切り替え、旧 peer タブを閉じる。"""
+    new_page = await open_fresh_collaborative_peer(live_peer_page, transition_timeout=transition_timeout)
+    if required_text is not None:
+        await expect(new_page.locator('#mEditor')).to_contain_text(
+            required_text, timeout=transition_timeout
+        )
+    await live_peer_page.close()
+    return new_page
+
 async def select_text_range(page, text, transition_timeout=60000):
     editor = page.locator('#mEditor .ProseMirror[contenteditable="true"]')
     paragraph = editor.locator('p').filter(has_text=re.compile(rf'^{re.escape(text)}$'))
@@ -761,6 +1038,57 @@ async def fill_text(page, text, transition_timeout=60000):
     await editor_locator.fill(text)
     await expect(editor_locator).to_have_text(text, timeout=transition_timeout)
 
+
+async def replace_wiki_text(page, text, transition_timeout=60000):
+    """全文置換（Close 確認テスト向け）。Milkdown 保存用 Markdown も更新する。"""
+    editor_locator = page.locator('#mEditor .ProseMirror[contenteditable="true"]')
+    await editor_locator.click()
+    await editor_locator.evaluate(
+        """
+        (el, text) => {
+            el.focus();
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            const sel = window.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(range);
+            document.execCommand('delete', false, null);
+            document.execCommand('insertText', false, text);
+        }
+        """,
+        text,
+    )
+    await expect(editor_locator).to_contain_text(text, timeout=transition_timeout)
+
+
+async def append_wiki_text(page, text, transition_timeout=60000, type_delay=50):
+    """末尾に追記する。keyboard.type で ProseMirror / 保存用 Markdown を更新する。"""
+    await page.bring_to_front()
+    editor_locator = page.locator('#mEditor .ProseMirror[contenteditable="true"]')
+    await editor_locator.click()
+    await page.keyboard.press("ControlOrMeta+End")
+    await page.keyboard.press("Enter")
+    await page.keyboard.type(text, delay=type_delay)
+    await expect(editor_locator).to_contain_text(text, timeout=transition_timeout)
+
+
+async def append_wiki_text_live(page, text, transition_timeout=60000):
+    """共同編集ライブ追記向け。
+
+    keyboard.type は DOM 上は見えるが Yjs に乗らないことがあるため、
+    WikiEditing 同型の fill で「現在本文 + 追記」を書き込む。
+    """
+    await expect_live_editing(page, transition_timeout=transition_timeout)
+    await wait_awareness_settle(page, ms=500)
+    await page.bring_to_front()
+    editor_locator = page.locator('#mEditor .ProseMirror[contenteditable="true"]')
+    current = (await _meditor_text_without_cursors(page)).rstrip()
+    new_value = f'{current}\n{text}' if current else text
+    await editor_locator.fill(new_value)
+    await expect_meditor_contains(page, text, transition_timeout=transition_timeout)
+    await wait_awareness_settle(page, ms=3000)
+    await expect_live_editing(page, transition_timeout=transition_timeout)
+
 async def click_wiki_menu_save(page, menu_list, transition_timeout=60000):
     for menu in menu_list:
         locator_by_id = page.locator(f'#{menu}')
@@ -782,6 +1110,14 @@ async def click_wiki_menu_save(page, menu_list, transition_timeout=60000):
     async with page.expect_navigation(timeout=transition_timeout):
         await page.locator('#mEditorFooter input[type="submit"][value="保存"]').click()
     await expect(page.locator('//span[contains(@class, "title-text")]//b[contains(text(), "プロジェクトのWiki")]')).to_be_visible(timeout=transition_timeout)
+
+
+async def click_wiki_footer_save(page, transition_timeout=60000):
+    """編集フッターの「保存」で DB 保存し、閲覧モードへ遷移する。"""
+    async with page.expect_navigation(timeout=transition_timeout):
+        await page.locator('//input[@type="submit" and @value="保存"]').click()
+    await expect(page.locator('#editWysiwyg')).to_be_visible(timeout=transition_timeout)
+
 
 async def set_text_color(color_input, r, g, b):
     r = max(0, min(255, r))
@@ -835,6 +1171,53 @@ async def click_table_menu_save(page, row_index, col_index, table_menu, transiti
 
     view_locator = page.locator('#mView .ProseMirror[contenteditable="false"]')
     await expect(page.locator('//span[contains(@class, "title-text")]//b[contains(text(), "プロジェクトのWiki")]')).to_be_visible(timeout=transition_timeout)
+
+async def _dismiss_dialog_safe(dialog):
+    try:
+        await dialog.dismiss()
+    except Exception as e:
+        if 'already handled' not in str(e):
+            raise
+
+
+async def expect_no_dialog(page, action, transition_timeout=60000):
+    """action 実行中に dialog が出ないことを確認する。"""
+    messages = []
+
+    async def on_dialog(dialog):
+        messages.append(dialog.message)
+        await _dismiss_dialog_safe(dialog)
+
+    page.on('dialog', on_dialog)
+    try:
+        await action()
+    finally:
+        page.remove_listener('dialog', on_dialog)
+
+    assert not messages, f'離脱警告が表示された: {messages}'
+
+
+async def expect_beforeunload(page, action, transition_timeout=60000):
+    """action 実行で beforeunload が出ることを確認し dismiss する。"""
+    dialog_event = asyncio.Event()
+    captured = {}
+
+    async def on_dialog(dialog):
+        captured['dialog'] = dialog
+        await _dismiss_dialog_safe(dialog)
+        dialog_event.set()
+
+    page.on('dialog', on_dialog)
+    try:
+        await action()
+        await asyncio.wait_for(dialog_event.wait(), timeout=transition_timeout / 1000)
+    finally:
+        page.remove_listener('dialog', on_dialog)
+
+    dialog = captured.get('dialog')
+    assert dialog is not None, 'beforeunload が表示されませんでした'
+    assert dialog.type == 'beforeunload', f'想定外のダイアログ: type={dialog.type}'
+
 
 async def click_and_expect_alert(page, action, expected_message, transition_timeout=60000):
     async with page.expect_event("dialog", timeout=transition_timeout*5) as dialog_info:
@@ -896,3 +1279,37 @@ async def move_file_to_storage(page, provider, filename_move):
     await page.reload()
     
     await expect(get_select_file_title_locator(page, filename_move)).to_be_visible(timeout=transition_timeout * 5)
+
+
+async def get_icon_appearance(icon, font, glyph):
+    return await icon.evaluate("""async (icon, [font, glyph]) => {
+        const rect = icon.getBoundingClientRect();
+        const style = getComputedStyle(icon, '::before');
+        const faces = await document.fonts.load('16px ' + font, glyph);
+        return {
+            left: rect.left / innerWidth,
+            top: rect.top / innerHeight,
+            content: style.content,
+            family: style.fontFamily,
+            font_statuses: faces.map(face => face.status),
+        };
+    }""", [font, glyph])
+
+
+def get_comment_thread_locator(page, text):
+    return page.locator('#comments_window .comment-container').filter(
+        has=page.get_by_text(text, exact=True)
+    )
+
+
+async def post_comment(page, text):
+    form = page.locator('#comments_window form.form')
+    await form.locator('.comment-box').fill(text)
+    await form.locator('.btn-success').click()
+
+
+async def post_comment_reply(parent, text):
+    await parent.locator('.fa-reply').click()
+    replies = parent.locator(':scope > .comment-list')
+    await replies.locator('.comment-box').fill(text)
+    await replies.locator('.btn-success').click()
