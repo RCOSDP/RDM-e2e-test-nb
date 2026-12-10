@@ -51,6 +51,7 @@ class TestRunner:
         self.enable_1gb_file_upload = False
         self.skip_autofill = False
         self.nextcloud_enabled = False
+        self.googledrive_enabled = False
         self.binderhub_enabled = False
         self.binderhub_binderhub_url = None
         self.binderhub_use_default_server = False
@@ -366,8 +367,45 @@ class TestRunner:
                 )
             )
 
+        if self.googledrive_enabled:
+            self.run_fake_google_drive_tests()
+
         # OAuth storage tests (require manual setup, so skip in automated tests)
         print('\nSkipping OAuth storage tests (require manual setup)')
+
+    def run_fake_google_drive_tests(self):
+        """Run the OAuth storage notebooks against FakeGoogleDrive, which can be authorized without a person."""
+        storage_name = 'Google Drive'
+        storage_id = 'googledrive'
+        rdm_project_prefix = 'TEST-GOOGLEDRIVE-{}'.format(datetime.now().strftime('%Y%m%d-%H%M%S'))
+        self.result_notebooks.append(
+            self.run_notebook(
+                'テスト手順-拡張ストレージ-アカウント設定.ipynb',
+                optional_result_id=f'-{storage_name}',
+                external_config_path=False,
+                rdm_project_prefix=rdm_project_prefix,
+                target_storage_name=storage_name,
+                target_storage_id=storage_id,
+                folder_1=self.googledrive_folder_1,
+                folder_2=self.googledrive_folder_2,
+                storage_oauth_account_1=self.googledrive_account_1,
+                storage_oauth_account_2=self.googledrive_account_2,
+                ignore_https_errors=True,
+            )
+        )
+        self.result_notebooks.append(
+            self.run_notebook(
+                '取りまとめ-拡張ストレージ-共通試験.ipynb',
+                optional_result_id=f'-{storage_name}',
+                rdm_project_prefix=rdm_project_prefix,
+                target_storage_name=storage_name,
+                target_storage_id=storage_id,
+                enable_1gb_file_upload=self.enable_1gb_file_upload,
+                skip_130mb_upload=self.skip_130mb_upload,
+                skip_failed_test=self.skip_failed_test,
+                exclude_notebooks=self.exclude_notebooks,
+            )
+        )
         
     def run_s3compatsigv4_tests(self):
         """Run S3 Compatible Storage (SigV4) tests."""

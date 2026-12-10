@@ -1,0 +1,8 @@
+services:
+  web:
+    build: .
+    env_file: ./.state/fakegoogledrive.env
+    volumes:
+      - ./.state:/certs:ro
+    ports:
+      - '19443:443'

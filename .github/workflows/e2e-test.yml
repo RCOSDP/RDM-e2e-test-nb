@@ -872,6 +872,24 @@ jobs:
             wiki_enabled: false
             mapcore_group_enabled: false
             nextcloud_enabled: true
+          - name: user-googledrive
+            display_name: "User Tests (Google Drive via FakeGoogleDrive)"
+            include_admin: false
+            skip_admin: true
+            skip_metadata: true
+            skip_autofill: true
+            skip_default_storage: true
+            skip_login: true
+            skip_130mb_upload: true
+            minio_enabled: false
+            s3compatsigv4_enabled: false
+            weko_enabled: false
+            mibyo_db_enabled: false
+            jupyterhub_enabled: false
+            flowable_enabled: false
+            wiki_enabled: false
+            mapcore_group_enabled: false
+            googledrive_enabled: true
           - name: user-s3-minio
             display_name: "User Tests (Amazon S3 via MinIO)"
             include_admin: false
@@ -1138,6 +1156,7 @@ jobs:
       NEXTCLOUD_URL: https://192.168.168.167:18443
       NEXTCLOUD_USERNAME: e2eadmin
       NEXTCLOUD_PASSWORD: e2epassword123
+      GOOGLEDRIVE_ENABLED: ${{ matrix.test-group.googledrive_enabled == true && 'true' || 'false' }}
       SHIBBOLETH_ENABLED: ${{ matrix.test-group.shibboleth_enabled == true && 'true' || 'false' }}
       SHIBBOLETH_ROLE: ${{ matrix.test-group.shibboleth_role }}
       MINIO_ENABLED: ${{ matrix.test-group.minio_enabled == true && 'true' || 'false' }}
@@ -1565,6 +1584,11 @@ jobs:
       working-directory: e2e-tests
       run: .github/scripts/setup_nextcloud.sh prepare ../RDM-osf.io
 
+    - name: Prepare FakeGoogleDrive configuration
+      if: env.GOOGLEDRIVE_ENABLED == 'true'
+      working-directory: e2e-tests
+      run: .github/scripts/setup_fakegoogledrive.sh prepare ../RDM-osf.io
+
     - name: Prepare OAuth BinderHub settings
       if: env.BINDERHUB_ENABLED == 'true'
       working-directory: e2e-tests
@@ -1713,6 +1737,15 @@ jobs:
       working-directory: e2e-tests
       run: |
         .github/scripts/setup_nextcloud.sh install ../RDM-osf.io
+        cd ../RDM-osf.io
+        source ../e2e-tests/.github/scripts/setup_rdm.sh
+        test_rdm_endpoints
+
+    - name: Start FakeGoogleDrive and trust its certificate
+      if: env.GOOGLEDRIVE_ENABLED == 'true'
+      working-directory: e2e-tests
+      run: |
+        .github/scripts/setup_fakegoogledrive.sh install ../RDM-osf.io
         cd ../RDM-osf.io
         source ../e2e-tests/.github/scripts/setup_rdm.sh
         test_rdm_endpoints
@@ -2268,6 +2301,9 @@ jobs:
         if [ "${NEXTCLOUD_ENABLED}" = "true" ]; then
           args+=(--nextcloud)
         fi
+        if [ "${GOOGLEDRIVE_ENABLED}" = "true" ]; then
+          args+=(--googledrive)
+        fi
         if [ "${JUPYTERHUB_ENABLED}" = "true" ]; then
           args+=(--jupyterhub)
         fi
@@ -2532,6 +2568,23 @@ jobs:
       if: always() && env.NEXTCLOUD_ENABLED == 'true'
       working-directory: e2e-tests
       run: .github/scripts/setup_nextcloud.sh down
+
+    - name: Collect FakeGoogleDrive logs
+      if: always() && env.GOOGLEDRIVE_ENABLED == 'true'
+      working-directory: e2e-tests
+      run: docker compose -f docker/fakegoogledrive/compose.yaml logs > fakegoogledrive-logs.txt 2>&1
+
+    - name: Upload FakeGoogleDrive logs
+      if: always() && env.GOOGLEDRIVE_ENABLED == 'true'
+      uses: actions/upload-artifact@v4
+      with:
+        name: fakegoogledrive-logs-${{ matrix.test-group.name }}
+        path: e2e-tests/fakegoogledrive-logs.txt
+
+    - name: Stop FakeGoogleDrive stack
+      if: always() && env.GOOGLEDRIVE_ENABLED == 'true'
+      working-directory: e2e-tests
+      run: .github/scripts/setup_fakegoogledrive.sh down
 
     - name: Stop WEKO stack
       if: always() && (env.WEKO_ENABLED == 'true' || env.MIBYO_DB_ENABLED == 'true')
