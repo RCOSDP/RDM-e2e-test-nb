@@ -6,9 +6,26 @@ import os
 import re
 import time
 import traceback
+from dataclasses import dataclass, field
 from urllib.parse import urljoin
 
 from playwright.async_api import expect
+
+
+@dataclass
+class ProfileEditData:
+    full: str
+    family_ja: str
+    given_ja: str
+    family: str
+    given: str
+    job_institution_ja: str
+    job_institution: str
+    job_department_ja: str
+    job_department: str
+    school_institution: str
+    school_department: str
+    social: dict | None = None
 
 
 def terms_banner(page):
@@ -598,6 +615,107 @@ async def go_to_profile(page, transition_timeout=30000):
     storage_usage = storage_text.replace('ストレージ使用率', '').strip()
     print(f'ストレージ使用率: {storage_usage}')
     return storage_usage
+
+
+async def verify_user_profile_view_page(
+    page,
+    transition_timeout=30000,
+    *,
+    expected_projects,
+    expected_storage,
+    expected_job_institution,
+    expected_school,
+    expected_social,
+    expected_activity_number,
+) -> int:
+    """プロフィールページの基本情報を確認し、活動数を返す。"""
+    await expect(page.get_by_role("link", name="プロフィールを編集")).to_be_visible(timeout=transition_timeout)
+    await expect(page.locator('//td[text()="利用開始日"]')).to_be_visible(timeout=transition_timeout)
+    await expect(page.locator('//td[text()="公開プロフィール"]')).to_be_visible(timeout=transition_timeout)
+
+    h2_contributions = page.locator('//h2[contains(., "回の貢献")]')
+    await expect(h2_contributions).to_be_visible(timeout=transition_timeout)
+    h2_text = await h2_contributions.inner_text()
+    match = re.search(r'(\d+)\s*回の貢献', h2_text)
+    assert match, f'「回の貢献」の数値が取得できません: {h2_text!r}'
+    activity_number = int(match.group(1))
+    print(f'activity_number: {activity_number}')
+    if expected_activity_number is not None:
+        assert activity_number == expected_activity_number, \
+            f'activity_number 期待値: {expected_activity_number}, 実際: {activity_number}'
+
+    await expect(h2_contributions).to_contain_text(expected_projects)
+    await expect(page.locator('//h2[contains(., "ストレージ使用率")]')).to_contain_text(expected_storage)
+
+    for tab_text in ['職歴', '学歴', 'ID']:
+        await expect(page.locator(f'//ul[contains(@class,"nav-tabs")]//a[text()="{tab_text}"]')).to_be_visible(timeout=transition_timeout)
+
+    if isinstance(expected_job_institution, list):
+        for i, val in enumerate(expected_job_institution):
+            await expect(page.locator('#jobs h5[data-bind="text: institution"]').nth(i)).to_contain_text(val, timeout=transition_timeout)
+    else:
+        await expect(page.locator('#jobs h5[data-bind="text: institution"]')).to_contain_text(expected_job_institution)
+
+    await asyncio.sleep(2)
+    await page.locator('//ul[contains(@class,"nav-tabs")]//a[text()="学歴"]').click()
+    if isinstance(expected_school, list):
+        for i, val in enumerate(expected_school):
+            await expect(page.locator('#schools h5.institution').nth(i)).to_contain_text(val, timeout=transition_timeout)
+    else:
+        await expect(page.locator('#schools h5.institution')).to_contain_text(expected_school, timeout=transition_timeout)
+
+    await asyncio.sleep(2)
+    await page.locator('//ul[contains(@class,"nav-tabs")]//a[text()="ID"]').click()
+    if isinstance(expected_social, list):
+        for val in expected_social:
+            await expect(page.locator('#social table.social-links')).to_contain_text(val, timeout=transition_timeout)
+    else:
+        await expect(page.locator('#social .well')).to_contain_text(expected_social, timeout=transition_timeout)
+
+    return activity_number
+
+
+async def verify_user_profile_edit_page(page, data: ProfileEditData, transition_timeout=30000):
+    social_fields = (
+        [{"selector": f'#social input[data-bind="value: {k}"]', "value": v} for k, v in data.social.items()]
+        if data.social
+        else [{"selector": "#social input", "all_empty": True}]
+    )
+    tab_configs = [
+        ("名前", "#names", [
+            {"selector": '#names input[data-bind="value: full"]',      "value": data.full},
+            {"selector": '#names input[data-bind="value: family_ja"]', "value": data.family_ja},
+            {"selector": '#names input[data-bind="value: given_ja"]',  "value": data.given_ja},
+            {"selector": '#names input[data-bind="value: family"]',    "value": data.family},
+            {"selector": '#names input[data-bind="value: given"]',     "value": data.given},
+        ]),
+        ("職歴", "#jobs", [
+            {"selector": '#jobs input[data-bind="value: institution_ja"]', "value": data.job_institution_ja},
+            {"selector": '#jobs input[data-bind="value: institution"]',    "value": data.job_institution},
+            {"selector": '#jobs input[data-bind="value: department_ja"]', "value": data.job_department_ja},
+            {"selector": '#jobs input[data-bind="value: department"]',    "value": data.job_department},
+        ]),
+        ("学歴", "#schools", [
+            {"selector": '#schools input[data-bind="value: institution"]', "value": data.school_institution},
+            {"selector": '#schools input[data-bind="value: department"]',  "value": data.school_department},
+        ]),
+        ("ID", "#social", social_fields),
+    ]
+    
+    await expect(page.get_by_role("link", name="プロフィールを表示")).to_be_visible(timeout=transition_timeout)
+    
+    for tab_name, href, fields in tab_configs:
+        await asyncio.sleep(2)
+        await expect(page.locator("ul.nav.nav-tabs").get_by_role("link", name=tab_name)).to_be_visible(timeout=transition_timeout)
+        await page.locator(f'a[href="{href}"]').click()
+        for field in fields:
+            if field.get("all_empty"):
+                inputs = page.locator(field["selector"])
+                for i in range(await inputs.count()):
+                    await expect(inputs.nth(i)).to_have_value("")
+            else:
+                await expect(page.locator(field["selector"])).to_have_value(field["value"])
+
 
 # ストレージ使用率の単位は SI (1 KB = 1000 B, 1 MB = 1000000 B, ...)
 _UNIT_MULTIPLIERS = {'B': 1, 'KB': 1000, 'MB': 1000000, 'GB': 1000000000, 'TB': 1000000000000}

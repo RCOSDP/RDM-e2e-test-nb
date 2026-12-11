@@ -147,6 +147,12 @@ class TestRunner:
         self.group_note_text = None
         self.mapcore_group_enabled = False
 
+        # Profile test parameters
+        self.profile_idp_name_1 = None
+        self.profile_idp_username_1 = None
+        self.profile_idp_password_1 = None
+        self.profile_enabled = False
+
         # Exclude notebooks
         self.exclude_notebooks = []
         
@@ -841,6 +847,27 @@ class TestRunner:
                 exclude_notebooks=self.exclude_notebooks,
             )
         )
+        
+    def run_profile_tests(self):
+        """Run profile screen tests."""
+        print('\n=== Profile Tests ===')
+        if not self.profile_enabled:
+            print('Skipping Profile tests (profile_enabled=false)')
+            return
+        
+        missing_params = [name for name in ['profile_idp_name_1', 'profile_idp_username_1', 'profile_idp_password_1'] if not getattr(self, name, None)]
+        if missing_params:
+            print('Error: Missing Profile parameters: ' + ', '.join(missing_params))
+            sys.exit(1)
+
+        self.result_notebooks.append(
+            self.run_notebook(
+                'テスト手順-プロフィール.ipynb',
+                idp_name_1=self.profile_idp_name_1,
+                idp_username_1=self.profile_idp_username_1,
+                idp_password_1=self.profile_idp_password_1,
+            )
+        )
 
     def check_notebook_errors(self, notebook_path):
         """Check a notebook and all its sub-notebooks recursively for execution errors."""
@@ -955,6 +982,7 @@ class TestRunner:
         self.run_wiki_tests()
         self.run_institutional_admin_authorization_tests()
         self.run_member_display_tests()
+        self.run_profile_tests()
 
         result_notebooks = [result_notebook for result_notebook in self.result_notebooks if result_notebook is not None]
         
