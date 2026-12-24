@@ -6,9 +6,26 @@ import os
 import re
 import time
 import traceback
+from dataclasses import dataclass
 from urllib.parse import urljoin
 
 from playwright.async_api import expect
+
+
+@dataclass
+class ProfileEditData:
+    full: str
+    family_ja: str
+    given_ja: str
+    family: str
+    given: str
+    job_institution_ja: str
+    job_institution: str
+    job_department_ja: str
+    job_department: str
+    school_institution: str
+    school_department: str
+    social: dict | None = None
 
 
 def terms_banner(page):
@@ -598,6 +615,8 @@ async def go_to_profile(page, transition_timeout=30000):
     storage_usage = storage_text.replace('ストレージ使用率', '').strip()
     print(f'ストレージ使用率: {storage_usage}')
     return storage_usage
+
+
 
 # ストレージ使用率の単位は SI (1 KB = 1000 B, 1 MB = 1000000 B, ...)
 _UNIT_MULTIPLIERS = {'B': 1, 'KB': 1000, 'MB': 1000000, 'GB': 1000000000, 'TB': 1000000000000}
