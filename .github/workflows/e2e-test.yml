@@ -1084,6 +1084,16 @@ jobs:
             institutional_admin_authorization_enabled: false
             member_display_enabled: false
             mapcore_group_enabled: false
+          - name: user-links-components
+            display_name: "User Tests (Project Links and Components)"
+            include_admin: false
+            skip_admin: true
+            skip_metadata: true
+            skip_default_storage: true
+            skip_login: true
+            skip_130mb_upload: true
+            mfr_preview_enabled: false
+            project_links_components_enabled: true
           - name: user-metadata-mibyo-db
             display_name: "User Tests (Mibyo DB)"
             include_admin: true
@@ -2291,6 +2301,7 @@ jobs:
         weko_test_mode: ${{ matrix.test-group.weko_test_mode || 'direct' }}
         mibyo_db_enabled: ${{ matrix.test-group.mibyo_db_enabled == true }}
         member_display_enabled: ${{ matrix.test-group.member_display_enabled == true }}
+        project_links_components_enabled: ${{ matrix.test-group.project_links_components_enabled == true }}
         enable_1gb_file_upload: false
         skip_autofill: ${{ matrix.test-group.skip_autofill == true }}
         skip_wiki_collaboration: ${{ github.event_name != 'workflow_dispatch' || inputs.skip_wiki_collaboration }}
