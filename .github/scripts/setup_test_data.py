@@ -8,6 +8,7 @@ from addons.osfstorage.models import Region
 
 WIKI_ENABLED = os.environ.get('WIKI_ENABLED', 'false').lower() == 'true'
 INSTITUTIONAL_ADMIN_AUTHORIZATION_ENABLED = os.environ.get('INSTITUTIONAL_ADMIN_AUTHORIZATION_ENABLED', 'false').lower() == 'true'
+INSTITUTIONAL_ADMIN_FEATURES_ENABLED = os.environ.get('INSTITUTIONAL_ADMIN_FEATURES_ENABLED', 'false').lower() == 'true'
 MAPCORE_GROUP_ENABLED = os.environ.get('MAPCORE_GROUP_ENABLED', 'false').lower() == 'true'
 SHIBBOLETH_ENABLED = os.environ.get('SHIBBOLETH_ENABLED', 'false').lower() == 'true'
 
@@ -394,6 +395,30 @@ for user_data in test_users:
     else:
         print(f"User {user.username} already affiliated with {inst.name}")
 
+# Output own/other-institution user GUIDs for institutional admin tests
+# testuser2: same institution as teststaff, testuser3: different institution from testuser2
+if INSTITUTIONAL_ADMIN_AUTHORIZATION_ENABLED or INSTITUTIONAL_ADMIN_FEATURES_ENABLED:
+    affiliations = {}
+    for username in ['teststaff@example.com', 'testuser2@example.com', 'testuser3@example.com']:
+        user = OSFUser.objects.filter(username=username).first()
+        if user is None:
+            raise RuntimeError(f'User GUID output failed: user not found: {username}')
+        institutions = list(user.affiliated_institutions.all())
+        if len(institutions) != 1:
+            raise RuntimeError(f'User GUID output failed: {username} must belong to exactly one institution: {[i.name for i in institutions]}')
+        affiliations[username] = (user, institutions[0])
+
+    _, staff_institution = affiliations['teststaff@example.com']
+    testuser2, testuser2_institution = affiliations['testuser2@example.com']
+    testuser3, testuser3_institution = affiliations['testuser3@example.com']
+    if testuser2_institution != staff_institution:
+        raise RuntimeError(f'User GUID output failed: testuser2 must belong to the same institution as teststaff: {testuser2_institution.name} / {staff_institution.name}')
+    if testuser3_institution == testuser2_institution:
+        raise RuntimeError(f'User GUID output failed: testuser3 must belong to a different institution from testuser2: {testuser3_institution.name}')
+
+    print(f"USER_GUID_testuser2@example.com: {testuser2._id}")
+    print(f"USER_GUID_testuser3@example.com: {testuser3._id}")
+
 # Create provider/registration/preprint/collection data for institutional admin authorization CI tests
 # Setting institution storage to s3compatsigv4 for institutional admin authorization CI tests
 # Only executed when running the "admin-institutional-admin-authorization" test group (INSTITUTIONAL_ADMIN_AUTHORIZATION_ENABLED=true)
@@ -401,8 +426,6 @@ if INSTITUTIONAL_ADMIN_AUTHORIZATION_ENABLED:
     user = OSFUser.objects.filter(username='testuser2@example.com').first()
     if user is None:
         raise RuntimeError('Provider setup failed: user not found: testuser2@example.com')
-
-    print(f"USER_GUID_testuser2@example.com: {user._id}")
 
     project = user.nodes.filter(category='project', is_deleted=False).first()
     if project is None:

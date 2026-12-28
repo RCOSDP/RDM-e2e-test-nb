@@ -1137,6 +1137,25 @@ jobs:
             institutional_admin_authorization_enabled: true
             member_display_enabled: false
             mapcore_group_enabled: false
+          # 取りまとめ-管理者機能-機関管理者向け機能.ipynb
+          - name: admin-institutional-admin-features
+            display_name: "Admin Tests (Institutional Admin Features)"
+            include_admin: true
+            skip_admin: true
+            skip_metadata: true
+            skip_default_storage: true
+            skip_login: true
+            skip_130mb_upload: true
+            minio_enabled: false
+            weko_enabled: false
+            mibyo_db_enabled: false
+            jupyterhub_enabled: false
+            flowable_enabled: false
+            wiki_enabled: false
+            institutional_admin_authorization_enabled: false
+            institutional_admin_features_enabled: true
+            member_display_enabled: false
+            mapcore_group_enabled: false
           - name: user-binderhub-oauth
             display_name: "User Tests (BinderHub OAuth)"
             include_admin: false
@@ -1191,6 +1210,7 @@ jobs:
       MIBYO_DB_ENABLED: ${{ matrix.test-group.mibyo_db_enabled == true && 'true' || 'false' }}
       WIKI_ENABLED: ${{ (matrix.test-group.wiki_enabled == true || github.event.inputs.enable_wiki == 'true') && 'true' || 'false' }}
       INSTITUTIONAL_ADMIN_AUTHORIZATION_ENABLED: ${{ matrix.test-group.institutional_admin_authorization_enabled == true && 'true' || 'false' }}
+      INSTITUTIONAL_ADMIN_FEATURES_ENABLED: ${{ matrix.test-group.institutional_admin_features_enabled == true && 'true' || 'false' }}
       MAPCORE_GROUP_ENABLED: ${{ matrix.test-group.mapcore_group_enabled == true && 'true' || 'false' }}
       MINIO_ROOT_USER: e2eadmin
       MINIO_ROOT_PASSWORD: e2epassword123
@@ -2047,6 +2067,7 @@ jobs:
           -e WIKI_ENABLED="${WIKI_ENABLED}" \
           -e MAPCORE_GROUP_ENABLED="${MAPCORE_GROUP_ENABLED}" \
           -e INSTITUTIONAL_ADMIN_AUTHORIZATION_ENABLED="${INSTITUTIONAL_ADMIN_AUTHORIZATION_ENABLED}" \
+          -e INSTITUTIONAL_ADMIN_FEATURES_ENABLED="${INSTITUTIONAL_ADMIN_FEATURES_ENABLED}" \
           -e S3COMPATSIGV4_INST_STORAGE_NAME="${MINIO_SERVICE_NAME}" \
           -e S3COMPATSIGV4_INST_HOST="${MINIO_HOST}" \
           -e S3COMPATSIGV4_INST_ACCESS_KEY="${S3COMPATSIGV4_INST_ACCESS_KEY}" \
@@ -2102,6 +2123,23 @@ jobs:
           echo "Institution IDs captured:"
           echo "  Virginia Tech [Test]: ${INSTITUTION_ID}"
           echo "  MIT [Test]: ${OTHER_INSTITUTION_ID}"
+        fi
+
+        # Extract own/other-institution user GUIDs
+        if [ "${INSTITUTIONAL_ADMIN_AUTHORIZATION_ENABLED}" = "true" ] || [ "${INSTITUTIONAL_ADMIN_FEATURES_ENABLED}" = "true" ]; then
+          INSTITUTION_USER_GUID=$(grep "USER_GUID_testuser2@example.com:" /tmp/setup_output.txt | cut -d' ' -f2)
+          OTHER_INSTITUTION_USER_GUID=$(grep "USER_GUID_testuser3@example.com:" /tmp/setup_output.txt | cut -d' ' -f2)
+          if [ -z "${INSTITUTION_USER_GUID}" ] || [ -z "${OTHER_INSTITUTION_USER_GUID}" ]; then
+            echo "ERROR: Failed to retrieve own-institution / other-institution user GUIDs"
+            echo "INSTITUTION_USER_GUID: ${INSTITUTION_USER_GUID}"
+            echo "OTHER_INSTITUTION_USER_GUID: ${OTHER_INSTITUTION_USER_GUID}"
+            exit 1
+          fi
+          echo "INSTITUTION_USER_GUID=${INSTITUTION_USER_GUID}" >> $GITHUB_ENV
+          echo "OTHER_INSTITUTION_USER_GUID=${OTHER_INSTITUTION_USER_GUID}" >> $GITHUB_ENV
+          echo "User GUIDs captured:"
+          echo "  testuser2 (Virginia Tech [Test]): ${INSTITUTION_USER_GUID}"
+          echo "  testuser3 (MIT [Test]): ${OTHER_INSTITUTION_USER_GUID}"
         fi
 
     - name: Register e-Rad data
@@ -2295,6 +2333,7 @@ jobs:
         skip_autofill: ${{ matrix.test-group.skip_autofill == true }}
         skip_wiki_collaboration: ${{ github.event_name != 'workflow_dispatch' || inputs.skip_wiki_collaboration }}
         institutional_admin_authorization_enabled: ${{ matrix.test-group.institutional_admin_authorization_enabled == true }}
+        institutional_admin_features_enabled: ${{ matrix.test-group.institutional_admin_features_enabled == true }}
         storages_oauth: []
         mapcore_group_enabled: ${{ matrix.test-group.mapcore_group_enabled == true }}
         profile_enabled: ${{ matrix.test-group.profile_enabled == true }}
@@ -2310,6 +2349,13 @@ jobs:
         collection_provider_name: 'OSF Collection'
         institution_id: ${{ env.INSTITUTION_ID }}
         other_institution_id: ${{ env.OTHER_INSTITUTION_ID }}
+        EOF
+        fi
+
+        if [ "${INSTITUTIONAL_ADMIN_AUTHORIZATION_ENABLED}" = "true" ] || [ "${INSTITUTIONAL_ADMIN_FEATURES_ENABLED}" = "true" ]; then
+        cat >> base_ci.config.yaml <<'EOF'
+        institution_user_guid: '${{ env.INSTITUTION_USER_GUID }}'
+        other_institution_user_guid: '${{ env.OTHER_INSTITUTION_USER_GUID }}'
         EOF
         fi
 
